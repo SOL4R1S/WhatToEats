@@ -13,6 +13,7 @@ import com.whattoeat.global.exception.ListNotFoundException
 import com.whattoeat.global.exception.UserNotFoundException
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.data.domain.Page
+import org.springframework.data.domain.PageImpl
 import org.springframework.data.domain.Pageable
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -71,8 +72,24 @@ class SavedRestaurantListService(
     // 내가 저장한 레스토랑 리스트 목록 조회
     @Transactional(readOnly = true)
     fun findMySavedLists(userId: Long, pageable: Pageable): Page<SavedRestaurantListResponse> {
-        return savedRestaurantListRepository.findByUserId(userId, pageable)
-                .map(SavedRestaurantListResponse::from)
+        val savedPage = savedRestaurantListRepository.findByUserIdWithVisibleList(userId, pageable)
+        if (savedPage.isEmpty) {
+            return PageImpl(emptyList(), pageable, savedPage.totalElements)
+        }
+
+        // 저장 기록마다 리스트의 items/user를 지연 로딩하던 N+1을 없앤다.
+        // 페이지에 포함된 리스트 ID를 모아 한 번의 fetch join 쿼리로 가져온 뒤,
+        // 저장 순서(페이지 정렬)는 그대로 유지해서 응답을 재구성한다.
+        val listIds = savedPage.content.map { it.restaurantList.id!! }.distinct()
+        val listsById = restaurantListRepository.findByIdInWithItems(listIds)
+            .associateBy { it.id }
+
+        val content = savedPage.content.mapNotNull { saved ->
+            listsById[saved.restaurantList.id]?.let { restaurantList ->
+                SavedRestaurantListResponse.from(restaurantList, saved.createdAt)
+            }
+        }
+        return PageImpl(content, pageable, savedPage.totalElements)
     }
 
     // 특정 레스토랑 리스트를 현재 사용자가 저장했는지 확인 (프론트에서 상세 화면 "저장됨/저장안됨" 상태를 표시할때 사용)

@@ -16,6 +16,9 @@ interface NotificationRepository : JpaRepository<Notification, Long> {
     @EntityGraph(attributePaths = ["actor", "feed"])
     fun findByReceiverIdOrderByIdDesc(receiverId: Long, pageable: Pageable): Page<Notification>
 
+    // With open-in-view disabled the controller builds NotificationResponse after the
+    // transaction commits, so every association the response reads must be fetched here.
+    @EntityGraph(attributePaths = ["actor", "feed", "restaurantList"])
     fun findByIdAndReceiverId(id: Long, receiverId: Long): Optional<Notification>
 
     fun countByReceiverIdAndIsReadFalse(receiverId: Long): Long

@@ -77,6 +77,18 @@ class RestaurantService (
 
     @Transactional(readOnly = true)
     fun searchByAddress(address: String) : List<Restaurant> {
+        // ngram 토큰 크기(2)보다 짧은 검색어는 FULLTEXT로 매칭할 수 없으므로 기존 LIKE를 쓴다.
+        if (address.length < 2) {
+            return restaurantRepository.findByAddressContainingIgnoreCase(address)
+        }
+
+        // FULLTEXT(BOOLEAN MODE)는 2글자 토큰 OR 매칭이라 후보가 더 넓을 수 있다.
+        // 기존 LIKE와 같은 정확한 부분일치만 남기고, 후보가 없으면 LIKE로 폴백한다.
+        val candidates = restaurantRepository.searchByAddressFullText(address)
+        val exactMatches = candidates.filter { it.address.contains(address, ignoreCase = true) }
+        if (exactMatches.isNotEmpty()) {
+            return exactMatches
+        }
         return restaurantRepository.findByAddressContainingIgnoreCase(address)
     }
 }

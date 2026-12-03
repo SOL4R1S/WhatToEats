@@ -207,7 +207,7 @@ class SavedRestaurantListRepositoryTest {
         )
 
         val result =
-            savedRestaurantListRepository.findByUserId(
+            savedRestaurantListRepository.findByUserIdWithVisibleList(
                 user.id!!,
                 PageRequest.of(0, 10)
             )

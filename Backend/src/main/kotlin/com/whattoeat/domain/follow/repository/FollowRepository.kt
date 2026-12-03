@@ -27,6 +27,21 @@ interface FollowRepository : JpaRepository<Follow, Long> {
 
     fun countByFollowing_Id(followingId: Long): Long
 
+    // 팔로우 목록 응답에서 사용자마다 isFollowing을 조회하던 N+1을 없앤다.
+    // 페이지에 포함된 사용자 ID를 IN으로 넘겨 한 번에 판정한다.
+    @Query(
+        """
+        select f.following.id
+        from Follow f
+        where f.follower.id = :followerId
+          and f.following.id in :followingIds
+        """,
+    )
+    fun findFollowingIds(
+        @Param("followerId") followerId: Long,
+        @Param("followingIds") followingIds: Collection<Long>,
+    ): List<Long>
+
     // 2차 팔로우(내가 팔로우하는 사람이 팔로우하는 사람) 작성자 판별. 내 팔로우 목록을 Java로
     // 가져와 IN 파라미터로 넘기면 대량 팔로우 사용자에게서 메모리/파라미터 폭발이 생기므로,
     // Follow-Follow 셀프 조인으로 DB에서 직접 2차 팔로우를 계산한다. authorIds는 지금 추천

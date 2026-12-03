@@ -5,7 +5,6 @@ import com.whattoeat.domain.follow.dto.FollowResponse
 import com.whattoeat.domain.follow.dto.FollowUserResponse
 import com.whattoeat.domain.follow.entity.Follow
 import com.whattoeat.domain.follow.service.FollowService
-import com.whattoeat.domain.user.entity.User
 import com.whattoeat.global.rsData.RsData
 import com.whattoeat.global.security.CustomUserDetails
 import org.springframework.data.domain.Page
@@ -51,13 +50,14 @@ class FollowController (
         pageable: Pageable
     ): ResponseEntity<RsData<Page<FollowUserResponse>>> {
         val currentUserId: Long = userDetails.userId
-        val response: Page<FollowUserResponse> = followService.getFollowings(currentUserId, pageable)
-            .map { follow ->
-                toUserResponse(
-                    follow.following,
-                    currentUserId
-                )
-            }
+        val page = followService.getFollowings(currentUserId, pageable)
+        val followingIds = followService.findFollowingIds(
+            currentUserId,
+            page.content.map { it.following.id!! },
+        )
+        val response: Page<FollowUserResponse> = page.map { follow ->
+            FollowUserResponse.from(follow.following, follow.following.id in followingIds)
+        }
         return ResponseEntity.ok(RsData.success(response))
     }
 
@@ -67,13 +67,14 @@ class FollowController (
         pageable: Pageable
     ): ResponseEntity<RsData<Page<FollowUserResponse>>> {
         val currentUserId: Long = userDetails.userId
-        val response:Page<FollowUserResponse> = followService.getFollowers(currentUserId, pageable)
-            .map { follow ->
-                toUserResponse(
-                    follow.follower,
-                    currentUserId
-                )
-            }
+        val page = followService.getFollowers(currentUserId, pageable)
+        val followingIds = followService.findFollowingIds(
+            currentUserId,
+            page.content.map { it.follower.id!! },
+        )
+        val response: Page<FollowUserResponse> = page.map { follow ->
+            FollowUserResponse.from(follow.follower, follow.follower.id in followingIds)
+        }
         return ResponseEntity.ok(RsData.success(response))
     }
 
@@ -101,13 +102,14 @@ class FollowController (
         pageable: Pageable
     ): ResponseEntity<RsData<Page<FollowUserResponse>>> {
         val currentUserId : Long = userDetails.userId
-        val response: Page<FollowUserResponse> = followService.getFollowings(userId, pageable)
-            .map { follow ->
-                toUserResponse(
-                    follow.following,
-                    currentUserId
-                )
-            }
+        val page = followService.getFollowings(userId, pageable)
+        val followingIds = followService.findFollowingIds(
+            currentUserId,
+            page.content.map { it.following.id!! },
+        )
+        val response: Page<FollowUserResponse> = page.map { follow ->
+            FollowUserResponse.from(follow.following, follow.following.id in followingIds)
+        }
         return ResponseEntity.ok(RsData.success(response))
     }
 
@@ -118,21 +120,14 @@ class FollowController (
         pageable: Pageable
     ): ResponseEntity<RsData<Page<FollowUserResponse>>> {
         val currentUserId: Long = userDetails.userId
-        val response: Page<FollowUserResponse> = followService.getFollowers(userId, pageable)
-            .map { follow ->
-                toUserResponse(
-                    follow.follower,
-                    currentUserId
-                )
-            }
-        return ResponseEntity.ok(RsData.success(response))
-    }
-
-
-    private fun toUserResponse(user: User, currentUserId: Long): FollowUserResponse {
-        return FollowUserResponse.from(
-            user,
-            followService.isFollowing(currentUserId, user.id!!)
+        val page = followService.getFollowers(userId, pageable)
+        val followingIds = followService.findFollowingIds(
+            currentUserId,
+            page.content.map { it.follower.id!! },
         )
+        val response: Page<FollowUserResponse> = page.map { follow ->
+            FollowUserResponse.from(follow.follower, follow.follower.id in followingIds)
+        }
+        return ResponseEntity.ok(RsData.success(response))
     }
 }

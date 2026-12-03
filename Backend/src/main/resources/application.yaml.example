@@ -36,15 +36,19 @@ spring:
     hikari:
       auto-commit: false
   jpa:
-    show-sql: true
+    # 운영과 동일한 로깅 기준. 부하 측정 시 SQL/바인드 로그가 성능에 섞이지 않는다.
+    show-sql: false
+    # OSIV를 끄면 트랜잭션 밖에서 지연 로딩이 불가능하다. 서비스 안에서 필요한
+    # 그래프를 fetch join/DTO 투영으로 가져오도록 쿼리를 맞춘다.
+    open-in-view: false
     hibernate:
       ddl-auto: validate
     properties:
       hibernate:
         dialect: org.hibernate.dialect.MySQLDialect
-        format_sql: true
-        highlight_sql: true
-        use_sql_comments: true
+        format_sql: false
+        highlight_sql: false
+        use_sql_comments: false
   flyway:
     # 스키마는 db/migration/*.sql이 유일한 진실. ddl-auto: validate로 일탈 시 앱 기동 차단.
     enabled: true
@@ -70,13 +74,14 @@ spring:
             user-name-attribute: id
   springdoc:
     default-produces-media-type: application/json;charset=UTF-8
-  logging:
-    level:
-      com.back: DEBUG
-      org.hibernate.orm.jdbc.bind: TRACE
-      org.hibernate.orm.jdbc.extract: TRACE
-      org.springframework.transaction.interceptor: TRACE
   data:
     redis:
       host: localhost
       port: 6379
+
+logging:
+  level:
+    com.whattoeat: INFO
+    org.hibernate.orm.jdbc.bind: WARN
+    org.hibernate.orm.jdbc.extract: WARN
+    org.springframework.transaction.interceptor: INFO

@@ -273,11 +273,15 @@ class SavedRestaurantListServiceTest {
         )
 
         given(
-            savedRestaurantListRepository.findByUserId(
+            savedRestaurantListRepository.findByUserIdWithVisibleList(
                 userId,
                 pageable
             )
         ).willReturn(page)
+
+        given(
+            restaurantListRepository.findByIdInWithItems(listOf(10L))
+        ).willReturn(listOf(restaurantList))
 
         given(savedRestaurantList.restaurantList)
             .willReturn(restaurantList)

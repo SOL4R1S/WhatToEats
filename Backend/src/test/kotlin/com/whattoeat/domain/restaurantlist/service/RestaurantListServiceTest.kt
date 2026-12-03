@@ -8,6 +8,7 @@ import com.whattoeat.domain.restaurantlist.entity.RestaurantListItem
 import com.whattoeat.domain.restaurantlist.repository.PopularRestaurantListProjection
 import com.whattoeat.domain.restaurantlist.repository.RestaurantListItemRepository
 import com.whattoeat.domain.restaurantlist.repository.RestaurantListRepository
+import com.whattoeat.domain.restaurantlist.repository.RestaurantListSummary
 import com.whattoeat.domain.restaurantlist.repository.SavedRestaurantListRepository
 import com.whattoeat.domain.user.entity.User
 import com.whattoeat.domain.user.repository.UserRepository
@@ -126,6 +127,25 @@ class RestaurantListServiceTest {
         return item
     }
 
+    private fun createSummary(
+        id: Long,
+        userId: Long,
+        nickname: String,
+        title: String,
+        description: String,
+        moodTag: MoodTag?,
+        itemCount: Long = 0,
+    ): RestaurantListSummary = RestaurantListSummary(
+        id,
+        userId,
+        nickname,
+        title,
+        description,
+        moodTag,
+        itemCount,
+        LocalDateTime.now(),
+    )
+
     @Test
     fun `create 성공`() {
         val user = mock(User::class.java)
@@ -184,15 +204,13 @@ class RestaurantListServiceTest {
 
     @Test
     fun `findAllByUserId 성공`() {
-        val user = mock(User::class.java)
-
-        val list1 = createRestaurantList(1L, user)
-        val list2 = createRestaurantList(2L, user)
+        val list1 = createSummary(1L, 1L, "user1", "데이트 맛집", "분위기 좋은 곳", MoodTag.DATE)
+        val list2 = createSummary(2L, 1L, "user1", "혼밥 맛집", "혼자 먹기 좋은 곳", MoodTag.SOLO)
 
         val pageable = PageRequest.of(0, 10)
 
         given(
-            restaurantListRepository.findByUserIdOrderByIdDesc(
+            restaurantListRepository.findSummariesByUserId(
                 1L,
                 pageable
             )
@@ -221,8 +239,7 @@ class RestaurantListServiceTest {
 
     @Test
     fun `특정 사용자의 공개 맛집리스트를 페이지로 조회한다`() {
-        val targetUser = mock(User::class.java)
-        val restaurantList = createRestaurantList(3L, targetUser)
+        val restaurantList = createSummary(3L, 2L, "user2", "데이트 맛집", "분위기 좋은 곳", MoodTag.DATE)
         val pageable = PageRequest.of(
             1,
             5,
@@ -238,7 +255,7 @@ class RestaurantListServiceTest {
         )
 
         given(
-            restaurantListRepository.findByUserId(
+            restaurantListRepository.findSummariesByUserId(
                 2L,
                 pageable
             )
@@ -255,7 +272,7 @@ class RestaurantListServiceTest {
 
         then(restaurantListRepository)
             .should()
-            .findByUserId(2L, pageable)
+            .findSummariesByUserId(2L, pageable)
     }
 
     @Test
@@ -560,6 +577,10 @@ class RestaurantListServiceTest {
                 .findByIdWithItems(copyListId)
         ).willReturn(Optional.of(fetchedCopyList))
 
+        given(
+            restaurantListItemRepository.saveAll(any<List<RestaurantListItem>>())
+        ).willReturn(emptyList())
+
         val result = restaurantListService.copyList(
             userId,
             originalListId
@@ -581,8 +602,8 @@ class RestaurantListServiceTest {
 
         verify(
             restaurantListItemRepository,
-            times(2)
-        ).save(any(RestaurantListItem::class.java))
+            times(1)
+        ).saveAll(any<List<RestaurantListItem>>())
 
         verify(restaurantListItemRepository)
             .flush()
@@ -675,6 +696,10 @@ class RestaurantListServiceTest {
 
         given(
             restaurantListRepository.findById(listId)
+        ).willReturn(Optional.of(restaurantList))
+
+        given(
+            restaurantListRepository.findByIdWithItems(listId)
         ).willReturn(Optional.of(restaurantList))
 
         given(restaurantList.user)
@@ -877,51 +902,51 @@ class RestaurantListServiceTest {
     @Test
     fun `findAll - mood가 null이면 전체 조회`() {
         val pageable = PageRequest.of(0, 10)
-        val page = PageImpl<RestaurantList>(emptyList(), pageable, 0)
-        given(restaurantListRepository.findAll(pageable)).willReturn(page)
+        val page = PageImpl<RestaurantListSummary>(emptyList(), pageable, 0)
+        given(restaurantListRepository.findSummaries(pageable)).willReturn(page)
 
         val result = restaurantListService.findAll(null, pageable)
 
         assertThat(result).isEqualTo(page)
-        then(restaurantListRepository).should().findAll(pageable)
+        then(restaurantListRepository).should().findSummaries(pageable)
     }
 
     @Test
     fun `findAll - mood가 있으면 moodTag로 필터링`() {
         val pageable = PageRequest.of(0, 10)
-        val page = PageImpl<RestaurantList>(emptyList(), pageable, 0)
-        given(restaurantListRepository.findAllByMoodTag(MoodTag.DATE, pageable))
+        val page = PageImpl<RestaurantListSummary>(emptyList(), pageable, 0)
+        given(restaurantListRepository.findSummariesByMoodTag(MoodTag.DATE, pageable))
             .willReturn(page)
 
         val result = restaurantListService.findAll(MoodTag.DATE, pageable)
 
         assertThat(result).isEqualTo(page)
-        then(restaurantListRepository).should().findAllByMoodTag(MoodTag.DATE, pageable)
+        then(restaurantListRepository).should().findSummariesByMoodTag(MoodTag.DATE, pageable)
     }
 
     @Test
     fun `findAllExceptUser - mood가 null이면 사용자 제외 전체 조회`() {
         val pageable = PageRequest.of(0, 10)
-        val page = PageImpl<RestaurantList>(emptyList(), pageable, 0)
-        given(restaurantListRepository.findByUserIdNot(1L, pageable)).willReturn(page)
+        val page = PageImpl<RestaurantListSummary>(emptyList(), pageable, 0)
+        given(restaurantListRepository.findSummariesExcludingUser(1L, pageable)).willReturn(page)
 
         val result = restaurantListService.findAllExceptUser(1L, null, pageable)
 
         assertThat(result).isEqualTo(page)
-        then(restaurantListRepository).should().findByUserIdNot(1L, pageable)
+        then(restaurantListRepository).should().findSummariesExcludingUser(1L, pageable)
     }
 
     @Test
     fun `findAllExceptUser - mood가 있으면 사용자 제외 + moodTag 필터링`() {
         val pageable = PageRequest.of(0, 10)
-        val page = PageImpl<RestaurantList>(emptyList(), pageable, 0)
-        given(restaurantListRepository.findByUserIdNotAndMoodTag(1L, MoodTag.GROUP, pageable))
+        val page = PageImpl<RestaurantListSummary>(emptyList(), pageable, 0)
+        given(restaurantListRepository.findSummariesExcludingUserAndMoodTag(1L, MoodTag.GROUP, pageable))
             .willReturn(page)
 
         val result = restaurantListService.findAllExceptUser(1L, MoodTag.GROUP, pageable)
 
         assertThat(result).isEqualTo(page)
         then(restaurantListRepository).should()
-            .findByUserIdNotAndMoodTag(1L, MoodTag.GROUP, pageable)
+            .findSummariesExcludingUserAndMoodTag(1L, MoodTag.GROUP, pageable)
     }
 }

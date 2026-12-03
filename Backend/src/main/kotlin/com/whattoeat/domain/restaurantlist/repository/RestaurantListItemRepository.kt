@@ -15,6 +15,7 @@ interface RestaurantListItemRepository : JpaRepository<RestaurantListItem, Long>
     @Query("""
         select item
           from RestaurantListItem item
+          join fetch item.restaurant
          where item.id = :itemId
            and item.restaurantList.id = :listId
            and item.restaurantList.user.id = :userId
@@ -42,6 +43,7 @@ interface RestaurantListItemRepository : JpaRepository<RestaurantListItem, Long>
     @Query("""
         select item
           from RestaurantListItem item
+          join fetch item.restaurant
          where item.restaurantList.id = :listId
          order by item.orderIndex asc
     """)

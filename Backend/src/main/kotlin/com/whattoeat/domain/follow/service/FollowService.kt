@@ -86,6 +86,13 @@ class FollowService(
         return followRepository.existsByFollower_IdAndFollowing_Id(followerId, followingId)
     }
 
+    // 목록 화면용: 페이지에 노출할 사용자들에 대한 팔로우 여부를 한 번의 IN 쿼리로 계산한다.
+    @Transactional(readOnly = true)
+    fun findFollowingIds(followerId: Long, followingIds: Collection<Long>): Set<Long> {
+        if (followingIds.isEmpty()) return emptySet()
+        return followRepository.findFollowingIds(followerId, followingIds).toHashSet()
+    }
+
     private fun validateSelfFollow(followerId: Long, followingId: Long) {
         if (followerId == followingId) {
             throw SelfFollowNotAllowedException()

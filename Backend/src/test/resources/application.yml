@@ -5,6 +5,8 @@ spring:
     username: sa
     password:
   jpa:
+    # 테스트도 운영과 같은 OSIV=false 경계를 검증한다.
+    open-in-view: false
     hibernate:
       ddl-auto: create-drop
     properties:

@@ -105,7 +105,7 @@ class FollowControllerTest {
         val follow = createFollow(10L, 1L, "me", "me.jpg", 2L, "target", "target.jpg")
         given(followService.getFollowings(eq(1L), any(Pageable::class.java) ?: Pageable.unpaged()))
             .willReturn(PageImpl(listOf(follow)))
-        given(followService.isFollowing(1L, 2L)).willReturn(true)
+        given(followService.findFollowingIds(1L, listOf(2L))).willReturn(setOf(2L))
 
         mockMvc.perform(get("/api/v1/follows/followings").with(userDetails(1L)))
             .andExpect(status().isOk)
@@ -123,7 +123,7 @@ class FollowControllerTest {
         val follow = createFollow(10L, 2L, "follower", "follower.jpg", 1L, "me", "me.jpg")
         given(followService.getFollowers(eq(1L), any(Pageable::class.java) ?: Pageable.unpaged()))
             .willReturn(PageImpl(listOf(follow)))
-        given(followService.isFollowing(1L, 2L)).willReturn(false)
+        given(followService.findFollowingIds(1L, listOf(2L))).willReturn(emptySet())
 
         mockMvc.perform(get("/api/v1/follows/followers").with(userDetails(1L)))
             .andExpect(status().isOk)

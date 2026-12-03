@@ -1,26 +1,37 @@
 # Backend query / index / algorithm optimization
 
-Before/After measurement report for the list, comment, follow, today-hot and restaurant-search
-paths. Work was done on branch `perf/backend-query-optimization` off `main` (`be06fe4`) and is
-committed locally as `606c65d`. Nothing was pushed, merged or deployed.
+Before/After measurement and follow-up address-search contract audit for the list, comment,
+follow, today-hot and restaurant-search paths. Work was done on branch
+`perf/backend-query-optimization` off `main` (`be06fe4`). Nothing was pushed, merged or deployed.
 
-## 1. Environment and method
+## 1. Environment and provenance
 
 | Item | Value |
 |---|---|
+| Actual commit workspace | `/home/ubuntu/WhatToEat` |
+| Branch | `perf/backend-query-optimization` |
+| Base | `main` @ `be06fe4` (identical to `origin/main` at the time of work) |
+| Feature commits | `606c65d` (list/comment/follow N+1 removal and V5 indexes), `35e76f7` (initial report), `1f8845c` (FULLTEXT address-search contract fix and TDD tests) |
+| Before artifact | `main` @ `be06fe4`, packaged jar `/tmp/WhatToEat-before.jar` |
+| After artifact | branch @ `1f8845c`, packaged jar `/tmp/WhatToEat-after.jar` |
 | Backend | Kotlin / Spring Boot 4.1, Java toolchain 25 |
 | Runtime image | `eclipse-temurin:25-jre` (the host JDK 21 cannot run a toolchain-25 jar) |
 | Database | MySQL 8.0.46 (`ngram_token_size=2`, `innodb_ft_min_token_size=3`) |
 | Load generator | k6 v1.2.0 |
-| Before artifact | `main` @ `be06fe4`, separate git worktree, packaged jar |
-| After artifact | branch @ `606c65d`, packaged jar |
+
+The shell for this task was opened in the separate worktree
+`/home/ubuntu/orca/workspaces/WhatToEat/darter` (branch `SOL4R1S/darter` @ `be06fe4`, clean).
+That worktree contains none of the feature commits and no changes from this task. All git reads,
+edits and local commits were performed in `/home/ubuntu/WhatToEat` on
+`perf/backend-query-optimization`. There is no remote branch for the feature branch and no commit
+from this task exists in the darter worktree.
 
 Both variants ran against the same MySQL server in separate schemas
 (`whattoeat_perf_before`, `whattoeat_perf_after`) on separate ports (`18081`, `18082`), each
 with its own seeded copy of the data. Each variant also used its own Redis instance
 (`perf-redis-before` on 16380, `perf-redis-after` on 16381) because `RedisConfig` ignores
-`spring.data.redis.database` and both applications otherwise share DB 0. Production Redis was
-not reconfigured.
+`spring.data.redis.database` and both applications would otherwise share DB 0. Production Redis
+was not reconfigured.
 
 SQL logging was off for both variants: `show-sql=false`, `format_sql=false`,
 `highlight_sql=false`, `use_sql_comments=false`, `org.hibernate.orm.jdbc.bind=WARN`,
@@ -31,22 +42,21 @@ zero `Hibernate: ` statements and zero `binding parameter` lines.
 
 Mean of two 10-VU / 30-second runs per variant:
 
-| Variant | avg | p(95) | RPS | requests | failures |
+| Variant | avg | p(95) | RPS | requests | HTTP failures |
 |---|---:|---:|---:|---:|---:|
-| Before | 58.84 ms | 180.32 ms | 134.74 | 9,378 | 22 (0.23%) |
-| After | 46.43 ms | 117.35 ms | 165.89 | 11,423 | 19 (0.17%) |
-| Change | -21.1% | -34.9% | +23.1% | | |
+| Before | 58.45 ms | 183.42 ms | 135.89 | 9,596 | 20 (0.21%) |
+| After | 44.47 ms | 111.75 ms | 172.00 | 11,842 | 20 (0.17%) |
+| Change | -23.9% | -39.1% | +26.6% | | |
 
-The remaining failures in both variants are `POST /api/v1/lists/{id}/items` returning 500 from
-a pre-existing InnoDB gap-lock deadlock when list creation/deletion and item insertion run
-concurrently. They were confirmed in the InnoDB deadlock section and are unrelated to this
-change. Before-fix After runs additionally showed `PUT /api/v1/notifications/{id}/read` 500s
-from lazy loading with OSIV disabled. After the fetch graph fix described in section 6 the
-notification failures are zero and the only failures left match the Before variant.
+All four k6 runs exited with code `99`: the script thresholds failed because every run produced
+exactly ten `POST /api/v1/lists/{id}/items` 500 responses from a pre-existing InnoDB deadlock
+(20 failures across the two runs of each variant). This is the same failure count for Before and
+After and is disclosed again in sections 9 and 11. Exit code 99 is therefore not a clean-pass
+indicator for the full suite. The address-search-only k6 run had zero failures and exit code 0.
 
 ## 3. Changed files
 
-Main code:
+Main code from `606c65d`:
 
 - `domain/restaurantlist/repository/RestaurantListSummary.kt` (new DTO projection)
 - `domain/restaurantlist/repository/RestaurantListRepository.kt` (summary projections, fetch joins, batch item fetch)
@@ -58,11 +68,18 @@ Main code:
 - `domain/comment/repository/CommentRepository.kt` (`@EntityGraph`, soft-delete filter, id order)
 - `domain/follow/controller/FollowController.kt`, `service/FollowService.kt`, `repository/FollowRepository.kt` (one IN query per page)
 - `domain/notification/repository/NotificationRepository.kt` (fetch graph for mark-as-read)
-- `domain/restaurant/repository/RestaurantRepository.kt`, `service/RestaurantService.kt` (ngram FULLTEXT address search)
 - `resources/application.yaml.example` (OSIV off, production-like logging)
 - `resources/db/migration/V5__perf_query_indexes.sql` (new)
 
-Tooling and tests:
+Address-search contract fix in `1f8845c`:
+
+- `domain/restaurant/service/RestaurantService.kt` reverted address search to the plain LIKE repository call. The FULLTEXT candidate path and the in-memory substring filter were removed.
+- `domain/restaurant/repository/RestaurantRepository.kt` removed `searchByAddressFullText`.
+- `resources/db/migration/V5__perf_query_indexes.sql` removed the restaurant address FULLTEXT index and its ngram comment. V5 now adds only the eleven indexes listed in section 6.
+- `src/test/kotlin/com/whattoeat/domain/restaurant/service/RestaurantServiceTest.kt` adds two focused TDD tests for LIKE-result pass-through (hyphenated address and accent/case variants).
+- `scripts/perf/k6-address-search.js` adds the reproducible address-search load script.
+
+Tooling and tests from the earlier commits:
 
 - `scripts/perf/seed_perf_data.py` (deterministic seed and cleanup)
 - `src/test/resources/application.yml` (`open-in-view: false`)
@@ -82,8 +99,27 @@ Tooling and tests:
 | Saved lists `/restaurant_lists/saved` | 48 queries per page: saved rows, then per row list, user and items | One page query with `join fetch restaurantList` plus one batch fetch of the page's lists with items | Keeps saved-at ordering and hides soft-deleted lists at query level |
 | Comments `/feeds/{feedId}/comments` | Author lazy-loaded per comment plus a separate feed/count path | `@EntityGraph(["user"])`, `deleted_at IS NULL`, `order by id` | Single query for visible comments; soft-deleted comments no longer returned |
 | Follow lists | `isFollowing` executed once per rendered user | One `IN` query per page that returns the subset actually followed | O(1) queries instead of O(page size) |
-| Address search | `LIKE '%term%'` full scan | ngram FULLTEXT `MATCH ... AGAINST` for 2+ character terms, then exact substring filter, with the old LIKE path as fallback | Index-backed candidate lookup; FILTER keeps LIKE-equivalent results |
 | Notification mark-as-read | Entity returned to the controller with lazy `actor`, `feed`, `restaurantList` | `@EntityGraph(["actor", "feed", "restaurantList"])` on `findByIdAndReceiverId` | Correctness regression exposed by `open-in-view: false`; found by the first After load run (113 failures) and fixed before the reported runs |
+
+### Reverted after the contract audit
+
+| Candidate | Finding | Decision | Reason |
+|---|---|---|---|
+| Address search FULLTEXT candidate lookup | `MATCH(address) AGAINST(term IN BOOLEAN MODE)` then `contains(term, ignoreCase=true)` was not equivalent to the existing `LIKE '%term%'` | Removed in `1f8845c`; address search uses the original LIKE call again | The candidate set is not a superset of LIKE. When FULLTEXT returned some rows but omitted others, the old fallback did not trigger, so the endpoint dropped rows the previous contract returned |
+
+The audit used a scratch database with 18 adversarial addresses plus five accent/case variants,
+utf8mb4 tables, `ngram_token_size=2` and collation `utf8mb4_0900_ai_ci`. Results:
+
+- Stopwords: `at` is in InnoDB's default stopword list. LIKE returned rows; `MATCH` returned zero.
+- Punctuation, whitespace and boolean syntax: terms containing `a-b`, `at&t`, `#`, `%` or spaces produced zero or a different candidate set under BOOLEAN MODE than under LIKE.
+- Case and accent collation: LIKE on `Cafe Central` matched both `Cafe Central, Wien` and `CAFÉ CENTRAL, WIEN`. MATCH returned a different set, and the service's `String.contains(ignoreCase=true)` filter then removed the accented row because that filter is not accent-insensitive.
+- ngram: the two-character tokenizer made `해운`-style terms indexable, but it did not make FULLTEXT equivalent to LIKE for stopwords, punctuation or accented text.
+- Systematic scan: across 2,442 two-character-or-longer substrings, the service result diverged from SQL LIKE for `Sã`. SQL LIKE returned ids `5,6,8,20`; the FULLTEXT-plus-filter service returned only `20`.
+- End-to-end check: with probe rows temporarily inserted and then deleted, the running After application returned exactly the SQL LIKE id set for `Cafe Central`, `CAFÉ`, `해운`, `수영`, `강남`, `원주`, `123-4` and `at` (`ALL_MATCH True`).
+
+The two regression tests were red before the fix (2 failed) and pass after it. This is why the
+FULLTEXT index was removed rather than retained with a fallback: an empty-result fallback cannot
+repair a partial result.
 
 ### Reviewed and intentionally skipped
 
@@ -96,7 +132,7 @@ Tooling and tests:
 | Feed spotlight interleaving and de-duplication | Single pass with a `HashSet` of ids plus `ArrayDeque` | Keep | O(N) with N = candidate page size; no nested loop |
 | Category mapping | String split and `when` per candidate | Keep | Constant work per candidate; no DB access |
 | List item count in the summary projection | Correlated count subquery per list row inside one SQL statement | Keep | One round trip at page size <= 20, covered by `restaurant_list_item(list_id)`; replacing it with `LEFT JOIN ... GROUP BY` would complicate the count query for negligible gain |
-| `GET /api/v1/restaurants` | `findAll()` with no paging | Keep contract, no projection | The frontend/mobile app consumes the full array; adding paging would change the contract. See section 7 |
+| `GET /api/v1/restaurants` | `findAll()` with no paging | Keep contract, no projection | The frontend/mobile app consumes the full array; adding paging would change the contract. The endpoint measured 15.96 -> 14.86 ms avg on the 43-row table, so a paging change is not justified |
 
 ## 5. Query counts per changed endpoint
 
@@ -117,13 +153,16 @@ counting `SELECT` statements only, with the seeded dataset and the variant's own
 | `GET /api/v1/restaurants/today-hot` cold | 3 | 3 |
 | `GET /api/v1/restaurants/today-hot` warm | 2 | 2 |
 
+Address-search query counts were also spot-checked for `해운`, `Cafe Central` and `123-4`:
+both variants issued 2 SELECTs for each request. This is the expected flat result after returning
+to the original LIKE path.
+
 ## 6. V5 migration
 
-`V5__perf_query_indexes.sql` adds twelve indexes:
+`V5__perf_query_indexes.sql` adds eleven indexes and no address FULLTEXT index:
 
 | Table | Index |
 |---|---|
-| `restaurant` | `idx_restaurant_address_ft` FULLTEXT(`address`) WITH PARSER ngram |
 | `feed_like` | `idx_feed_like_created_at_feed` (`created_at`, `feed_id`) |
 | `restaurant_list_item` | `idx_list_item_created_at_restaurant` (`created_at`, `restaurant_id`) |
 | `feeds` | `idx_feeds_deleted_id` (`deleted_at`, `id`) |
@@ -138,28 +177,16 @@ counting `SELECT` statements only, with the seeded dataset and the variant's own
 
 Every statement is guarded by an `information_schema.statistics` lookup and executed through a
 prepared statement. Existing indexes are skipped instead of raising error 1061, so a partially
-applied migration can be re-run. Verified:
+applied migration can be re-run. Verified on a scratch copy of the live 43-row database:
 
-- On the existing 43-restaurant copy, all V5 indexes were dropped, then V5 ran in 0.49 s. Row
-  counts were unchanged (`users=11`, `restaurant=43`, `feeds=0`) and all 12 indexes existed.
-- Running V5 a second time on the same database succeeded with no errors and no duplicates.
-- Flyway applied V5 on the measurement database (`flyway_schema_history` row 5, checksum
-  1753153363) and the application started with `ddl-auto: validate`.
+- First V5 pass took 0.35 s and added 11 indexes; a second pass took 0.07 s with no errors and no duplicates.
+- Row counts before and after were unchanged: `users=11`, `restaurant=43`, `feeds=0`.
+- No address FULLTEXT index exists after V5.
+- Flyway recorded row 5 with checksum `12368949`; the application started with `ddl-auto: validate`.
 
-ngram behavior: `ngram_token_size` is a server variable and was 2 on the measurement server, so
-two-character Korean terms are indexed. `MATCH ... AGAINST(... IN BOOLEAN MODE)` tokenizes the
-term into two-character tokens and can match more rows than a literal substring, so the service
-filters candidates with `contains(term, ignoreCase = true)` and falls back to the LIKE query
-when no exact candidate remains. Equivalence was checked on the 63-restaurant seeded corpus:
-
-| Term | LIKE rows | FULLTEXT rows |
-|---|---:|---:|
-| 해운 | 6 | 6 |
-| 수영 | 6 | 6 |
-| 강남 | 4 | 4 |
-| 원주 | 47 | 47 |
-
-`EXPLAIN` for the production query shape uses `idx_restaurant_address_ft` (`type=fulltext`).
+On the existing database the migration only runs `ALTER TABLE ... ADD INDEX`, so it changes schema
+metadata and does not rewrite or delete the 43 restaurant rows. Address search no longer depends
+on `ngram_token_size` or on FULLTEXT behavior.
 
 ## 7. Configuration and transaction boundaries
 
@@ -193,6 +220,9 @@ The full test suite runs with OSIV disabled.
 - `GET /api/v1/restaurants` remains an unpaged `findAll()` returning the full list. Paging it
   would break the frontend/mobile contract; no safe projection was applied because the entity
   has no lazy associations used by the response.
+- Address search remains `findByAddressContainingIgnoreCase`, preserving SQL LIKE behavior for
+  punctuation, whitespace, stopwords, case and accent collation. The FULLTEXT experiment was
+  rejected because it reduced the result set on adversarial and accented data.
 - Public list detail and saved lists now hide soft-deleted lists (previously they could be
   returned). This matches the soft-delete rule already applied elsewhere.
 - Comment counts in feed responses still include soft-deleted comments, while the comment list
@@ -204,10 +234,11 @@ The full test suite runs with OSIV disabled.
 
 ## 9. Verification
 
-- `cd Backend && ./gradlew test --rerun-tasks` -> 344 tests, 0 failures, 0 errors, 0 skipped.
-- `./gradlew bootJar -x test` -> After jar used for measurement.
-- V5 idempotency and 43-row behavior as described in section 6.
-- Address-search equivalence as described in section 6.
+- `cd Backend && ./gradlew test --rerun-tasks` -> exit code 0, 346 tests, 0 failures, 0 errors, 0 skipped (50 suites).
+- The two address-search regression tests failed before `1f8845c` and pass after it.
+- `./gradlew bootJar -x test` -> After jar used for measurement, exit code 0.
+- V5 idempotency, existing-database counts and Flyway checksum as described in section 6.
+- End-to-end HTTP versus SQL LIKE check described in section 4 (`ALL_MATCH True`).
 
 ### Dataset
 
@@ -228,7 +259,7 @@ rows. Seeded totals on top of the 43-restaurant baseline:
 | notification | 8,102 |
 | saved_restaurant_list | 1,520 |
 
-### k6 command
+### Full-suite k6 command
 
 Each run restored the seeded snapshot, flushed the variant's Redis, started a fresh application
 container, deleted `today-hot:v1`, then ran:
@@ -243,63 +274,94 @@ k6 run --vus 10 --duration 30s \
   /home/ubuntu/k6-whattoeat-all.js
 ```
 
+All four runs exited with code `99`. The threshold failure is the ten-per-run
+`POST /api/v1/lists/{id}/items` 500 deadlock described below, not a query-optimization error.
+
 ### Per-run results
 
-| Run | avg | p(95) | requests | RPS | failures |
-|---|---:|---:|---:|---:|---:|
-| Before 1 | 57.43 ms | 177.15 ms | 4,849 | 138.16 | 12 |
-| Before 2 | 60.25 ms | 183.49 ms | 4,529 | 131.32 | 10 |
-| After 1 | 47.48 ms | 119.67 ms | 5,522 | 161.76 | 10 |
-| After 2 | 45.38 ms | 115.03 ms | 5,901 | 170.01 | 9 |
+| Run | avg | p(95) | requests | RPS | HTTP failures | k6 exit |
+|---|---:|---:|---:|---:|---:|---:|
+| Before 1 | 58.88 ms | 185.59 ms | 4,793 | 135.57 | 10 | 99 |
+| Before 2 | 58.03 ms | 181.25 ms | 4,803 | 136.21 | 10 | 99 |
+| After 1 | 42.20 ms | 104.10 ms | 6,205 | 179.47 | 10 | 99 |
+| After 2 | 46.73 ms | 119.40 ms | 5,637 | 164.53 | 10 | 99 |
 
 ### Touched endpoints (mean of two runs)
 
+RPS in this table is the endpoint request count across both 30-second runs divided by 60.
+
 | Endpoint | Before avg | Before p(95) | Before RPS | After avg | After p(95) | After RPS |
 |---|---:|---:|---:|---:|---:|---:|
-| `GET /api/v1/lists` | 61.0 ms | 109.7 ms | 3.03 | 32.3 ms | 66.8 ms | 3.65 |
-| `GET /api/v1/lists/all` | 76.2 ms | 128.9 ms | 2.90 | 35.6 ms | 75.9 ms | 3.52 |
-| `GET /api/v1/lists/users/{userId}` | 64.8 ms | 109.6 ms | 2.90 | 32.1 ms | 61.9 ms | 3.52 |
-| `GET /api/v1/lists/others` | 70.8 ms | 129.5 ms | 2.90 | 33.6 ms | 64.9 ms | 3.52 |
-| `GET /api/v1/lists/{id}` | 36.3 ms | 67.9 ms | 2.90 | 28.2 ms | 56.5 ms | 3.52 |
-| `GET /api/v1/restaurant_lists/saved` | 186.6 ms | 338.8 ms | 3.03 | 67.6 ms | 147.1 ms | 3.65 |
-| `GET /api/v1/feeds/{feedId}/comments` | 30.3 ms | 57.3 ms | 5.80 | 35.4 ms | 73.9 ms | 7.03 |
-| `GET /api/v1/follows/followings` | 160.8 ms | 292.7 ms | 2.90 | 52.7 ms | 110.1 ms | 3.52 |
-| `GET /api/v1/restaurants/today-hot` | 28.8 ms | 96.8 ms | 2.90 | 27.0 ms | 86.5 ms | 3.52 |
-| `GET /api/v1/restaurants/search` | 20.7 ms | 52.5 ms | 2.90 | 19.8 ms | 54.2 ms | 3.52 |
+| `GET /api/v1/lists` | 59.92 ms | 114.80 ms | 3.10 | 30.30 ms | 51.71 ms | 3.77 |
+| `GET /api/v1/lists/all` | 77.74 ms | 142.68 ms | 2.97 | 33.44 ms | 66.86 ms | 3.63 |
+| `GET /api/v1/lists/users/{userId}` | 60.37 ms | 102.44 ms | 2.97 | 32.99 ms | 64.49 ms | 3.63 |
+| `GET /api/v1/lists/others` | 65.44 ms | 117.70 ms | 2.97 | 35.43 ms | 74.14 ms | 3.63 |
+| `GET /api/v1/lists/{id}` | 32.52 ms | 54.96 ms | 2.97 | 28.73 ms | 60.84 ms | 3.63 |
+| `GET /api/v1/restaurant_lists/saved` | 191.71 ms | 340.92 ms | 3.10 | 66.33 ms | 146.59 ms | 3.77 |
+| `GET /api/v1/feeds/{feedId}/comments` | 30.68 ms | 62.69 ms | 5.93 | 32.57 ms | 64.30 ms | 7.27 |
+| `GET /api/v1/follows/followings` | 160.75 ms | 318.99 ms | 2.97 | 56.25 ms | 135.82 ms | 3.63 |
+| `GET /api/v1/restaurants/today-hot` | 27.97 ms | 79.66 ms | 2.97 | 25.86 ms | 66.54 ms | 3.63 |
+| `GET /api/v1/restaurants/search` | 20.60 ms | 61.17 ms | 2.97 | 20.47 ms | 57.69 ms | 3.63 |
 
-The After variant handled about 23% more requests in the same window, so per-endpoint latency
+The After variant handled 26.6% more requests in the same window, so per-endpoint latency
 numbers include more queueing than Before. The comment endpoint dropped from 7 queries to 2 but
-showed no latency win under this mixed load (30.3 -> 35.4 ms avg), and search latency was flat
-because the corpus is only 63 restaurants and the endpoint already used 2 queries. The list,
-saved-list and follow endpoints show the query-count reduction directly.
+showed no latency win under this mixed load (30.68 -> 32.57 ms avg), and the name-search endpoint
+was flat. The list, saved-list and follow endpoints show the query-count reduction directly.
+
+### Address-search-only k6
+
+```sh
+WHATTOEAT_BASE_URL=http://127.0.0.1:<18081|18082> \
+k6 run --vus 5 --duration 20s \
+  --summary-export=/tmp/k6-address-<variant>.json \
+  Backend/scripts/perf/k6-address-search.js
+```
+
+The script cycles through `해운`, `수영`, `강남`, `원주`, `Cafe Central` and `123-4`.
+
+| Variant | avg | p(95) | RPS | requests | failures | k6 exit |
+|---|---:|---:|---:|---:|---:|---:|
+| Before | 5.16 ms | 9.25 ms | 938.75 | 18,778 | 0 | 0 |
+| After | 5.06 ms | 8.89 ms | 956.96 | 19,143 | 0 | 0 |
+
+Latency is flat, as expected after reverting to the original LIKE query. The After run did not
+use a FULLTEXT index for address search.
+
+### Existing 500 failures
+
+Every full-suite run logged exactly ten 500s on `POST /api/v1/lists/{id}/items`. The application
+logs show InnoDB deadlocks from concurrent list create/delete and item insert. The same count
+appears in Before and After. The notification 500s from the first OSIV-disabled After attempt
+(113 `LazyInitializationException`s) are not present in the reported runs. The 500s explain the
+k6 exit code 99 and are not hidden by the improved aggregate latency.
 
 ## 10. Cleanup proof
 
-After the runs, `python3 Backend/scripts/perf/seed_perf_data.py --cleanup` was applied to the
-After database:
+Cleanup was applied to both measurement schemas, then the measurement schemas, database user,
+containers and upload directories were removed.
 
-| Table | Seeded | After cleanup |
-|---|---:|---:|
-| users | 333 | 11 |
-| restaurant | 63 | 43 |
-| feeds | 5,200 | 0 |
-| feed_like | 21,000 | 0 |
-| feed_comment | 21,000 | 0 |
-| restaurant_list | 340 | 0 |
-| restaurant_list_item | 1,925 | 0 |
-| follow | 8,025 | 0 |
-| notification | 8,102 | 2 |
-| saved_restaurant_list | 1,520 | 0 |
+| Table | Live baseline | Before DB after cleanup | After DB after cleanup |
+|---|---:|---:|---:|
+| users | 11 | 11 | 11 |
+| restaurant | 43 | 43 | 43 |
+| feeds | 0 | 0 | 0 |
+| feed_like | 0 | 0 | 0 |
+| feed_comment | 0 | 0 | 0 |
+| restaurant_list | 0 | 0 | 0 |
+| restaurant_list_item | 0 | 0 | 0 |
+| follow | 0 | 0 | 0 |
+| notification | 2 | 2 | 2 |
+| saved_restaurant_list | 0 | 0 | 0 |
 
-The live `whattoeat` database still matches its pre-work baseline: users 11, restaurant 43,
-feeds 0, feed_like 0, feed_comment 0, restaurant_list 0, follow 0, notification 2. Live Redis
-keys are unchanged (`refresh:16`-`refresh:19`, `refresh:22`, `refresh:23`, `notification-stream`),
-and `today-hot:v1` regenerated normally after the key used during measurement was removed.
+Final state checks:
 
-Measurement resources removed: both application containers, both Redis containers, the
-`whattoeat_perf_before` / `whattoeat_perf_after` / `whattoeat_scratch` schemas, the `perf` DB
-user, both upload directories, and the temporary Before worktree. MySQL was restored to
-`general_log=0`, `log_output=FILE`.
+- Only `whattoeat` remains among `whattoeat%` schemas. `whattoeat_perf_before`, `whattoeat_perf_after`, `whattoeat_scratch` and the probe schema were dropped.
+- The `perf` MySQL user was dropped.
+- `perf-before`, `perf-after`, `perf-redis-before` and `perf-redis-after` containers were removed. The original `whattoeat-backend`, `whattoeat-mysql`, `whattoeat-redis` and `whattoeat-caddy` containers remain up.
+- `/tmp/perf-uploads-before` and `/tmp/perf-uploads-after` were removed.
+- MySQL was restored to `general_log=0`, `log_output=FILE`.
+- Live Redis has 7 keys: `notification-stream`, `refresh:16`, `refresh:17`, `refresh:18`, `refresh:19`, `refresh:22`, `refresh:23`, matching the pre-work key set.
+- Live backend health check `GET /api/v1/restaurants` returned HTTP 200 after cleanup.
 
 ## 11. Limitations
 
@@ -308,8 +370,13 @@ user, both upload directories, and the temporary Before worktree. MySQL was rest
   still measured under identical conditions.
 - `/home/ubuntu/k6-whattoeat-all.js` covers 54 of 65 routes (all GETs plus the mutating routes it
   cleans up). Routes outside the script are covered only by unit/integration tests.
-- The seeded corpus has 63 restaurants (43 baseline plus 20 address variants), so FULLTEXT
-  gains are bounded by a small table. Index usage was verified with `EXPLAIN` and result
-  equivalence, not with a large search corpus.
+- The seeded corpus has 63 restaurants (43 baseline plus 20 address variants), so the search
+  measurement is intentionally small. Address behavior was checked against adversarial terms and
+  exact SQL LIKE result sets; no FULLTEXT performance claim is made because the FULLTEXT path was
+  removed.
 - The `POST /lists/{id}/items` deadlock is pre-existing and was not fixed; it is counted as a
-  failure in both variants.
+  failure in both variants and causes k6 exit code 99.
+- The first FULLTEXT probe used a `mysql` client with a latin1 default, which corrupted accented
+  literals, and one early contract SQL used a suffix-only LIKE pattern. Both probe runs were
+  discarded. All results above come from reruns using `--default-character-set=utf8mb4` and the
+  corrected `LIKE '%term%'` shape.

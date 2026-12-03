@@ -78,6 +78,30 @@ class RestaurantServiceTest {
     }
 
     @Test
+    fun `주소 검색 - 리포지토리 LIKE 결과를 걸러내지 않고 그대로 반환한다`() {
+        val firstMatch = restaurant(1L, "해운대 맛집", "부산광역시 해운대구 우동 123-4")
+        val secondMatch = restaurant(2L, "광안리 국밥", "부산광역시 해운대구 우동 123-4 2층")
+        given(restaurantRepository.findByAddressContainingIgnoreCase("123-4"))
+            .willReturn(listOf(firstMatch, secondMatch))
+
+        val result = restaurantService.searchByAddress("123-4")
+
+        assertThat(result).containsExactly(firstMatch, secondMatch)
+    }
+
+    @Test
+    fun `주소 검색 - 악센트, 대소문자 차이 행을 포함한 LIKE 결과를 그대로 반환한다`() {
+        val plain = restaurant(1L, "카페", "Cafe Central, Wien")
+        val accented = restaurant(2L, "카페2", "CAFÉ CENTRAL, WIEN")
+        given(restaurantRepository.findByAddressContainingIgnoreCase("Cafe Central"))
+            .willReturn(listOf(plain, accented))
+
+        val result = restaurantService.searchByAddress("Cafe Central")
+
+        assertThat(result).containsExactly(plain, accented)
+    }
+
+    @Test
     fun `이름 검색 - FULLTEXT와 LIKE 모두 결과 없으면 빈 목록`() {
         given(restaurantRepository.searchByNameFullText("없는식당"))
             .willReturn(emptyList())

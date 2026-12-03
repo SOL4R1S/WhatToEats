@@ -1,4 +1,4 @@
--- V5: query/index optimization for list, feed, comment, follow and search endpoints.
+-- V5: query/index optimization for list, feed, comment and follow endpoints.
 --
 -- Idempotency: every index is guarded with an information_schema.statistics lookup and
 -- created through a prepared statement. Re-running the file after a partial failure is
@@ -7,25 +7,6 @@
 -- indexes are added in place without touching rows. On a fresh database V1-V4 run first and
 -- these indexes are appended after them.
 --
--- FULLTEXT / ngram: the address search uses MATCH ... AGAINST(... IN BOOLEAN MODE), which
--- tokenizes Korean text with the ngram parser. MySQL's ngram token size is a server-level
--- variable, not an index attribute. It must be 2 (the default, and the value observed on the
--- running MySQL 8.0.46 server: SELECT @@ngram_token_size = 2). If an operator changes it, the
--- index must be dropped and recreated so stored tokens match the new size.
-
--- ============================== restaurant address search ==============================
-SET @sql = IF(
-    (SELECT COUNT(*) FROM information_schema.statistics
-      WHERE table_schema = DATABASE()
-        AND table_name = 'restaurant'
-        AND index_name = 'idx_restaurant_address_ft') = 0,
-    'ALTER TABLE `restaurant` ADD FULLTEXT INDEX `idx_restaurant_address_ft` (`address`) WITH PARSER ngram',
-    'SELECT 1'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
-
 -- ============================== today-hot cold path ==============================
 -- feed_like(created_at, feed_id): 24h like aggregation scans by time window.
 SET @sql = IF(

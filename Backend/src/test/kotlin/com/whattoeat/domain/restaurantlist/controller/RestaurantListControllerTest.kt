@@ -9,6 +9,7 @@ import com.whattoeat.domain.restaurantlist.dto.RestaurantListRequest
 import com.whattoeat.domain.restaurantlist.dto.RestaurantListResponse
 import com.whattoeat.domain.restaurantlist.entity.RestaurantList
 import com.whattoeat.domain.restaurantlist.entity.RestaurantListItem
+import com.whattoeat.domain.restaurantlist.repository.RestaurantListSummary
 import com.whattoeat.domain.restaurantlist.service.RestaurantListService
 import com.whattoeat.domain.user.entity.User
 import com.whattoeat.global.jwt.JwtUtil
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.data.domain.Sort
 import org.mockito.BDDMockito.given
 import org.mockito.BDDMockito.then
+import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.verify
 import org.springframework.beans.factory.annotation.Autowired
@@ -152,6 +154,24 @@ class RestaurantListControllerTest {
         return restaurantList
     }
 
+    private fun createSummary(
+        id: Long,
+        user: User,
+        title: String,
+        description: String,
+        moodTag: MoodTag,
+        itemCount: Long = 0,
+    ): RestaurantListSummary = RestaurantListSummary(
+        id,
+        user.id!!,
+        user.nickname,
+        title,
+        description,
+        moodTag,
+        itemCount,
+        LocalDateTime.now(),
+    )
+
     private fun createRestaurantListItem(
         id: Long,
         restaurantList: RestaurantList,
@@ -250,7 +270,7 @@ class RestaurantListControllerTest {
             nickname = "user1"
         )
 
-        val list1 = createRestaurantList(
+        val list1 = createSummary(
             id = 1L,
             user = user,
             title = "데이트 맛집",
@@ -258,7 +278,7 @@ class RestaurantListControllerTest {
             moodTag = MoodTag.DATE
         )
 
-        val list2 = createRestaurantList(
+        val list2 = createSummary(
             id = 2L,
             user = user,
             title = "혼밥 맛집",
@@ -266,17 +286,15 @@ class RestaurantListControllerTest {
             moodTag = MoodTag.SOLO
         )
 
-        val pageable = PageRequest.of(0, 10)
-
         given(
             restaurantListService.findAllByUserId(
                 1L,
-                pageable
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "id"))
             )
         ).willReturn(
             PageImpl(
                 listOf(list2, list1),
-                pageable,
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "id")),
                 2L
             )
         )
@@ -345,7 +363,7 @@ class RestaurantListControllerTest {
         restaurantList.items.add(item)
 
         given(
-            restaurantListService.findByIdAndUserId(
+            restaurantListService.findDetailByIdAndUserId(
                 1L,
                 1L
             )
@@ -392,7 +410,7 @@ class RestaurantListControllerTest {
             nickname = "user1"
         )
 
-        val list1 = createRestaurantList(
+        val list1 = createSummary(
             id = 1L,
             user = user,
             title = "데이트 맛집",
@@ -400,7 +418,7 @@ class RestaurantListControllerTest {
             moodTag = MoodTag.DATE
         )
 
-        val list2 = createRestaurantList(
+        val list2 = createSummary(
             id = 2L,
             user = user,
             title = "혼밥 맛집",
@@ -503,7 +521,7 @@ class RestaurantListControllerTest {
             id = 2L,
             nickname = "user2"
         )
-        val restaurantList = createRestaurantList(
+        val restaurantList = createSummary(
             id = 3L,
             user = targetUser,
             title = "user2 맛집",

@@ -406,8 +406,10 @@ class RestaurantListItemServiceTest {
                 .findByIdWithItems(copyListId)
         ).willReturn(Optional.of(fetchedCopyList))
 
+        @Suppress("UNCHECKED_CAST")
         val itemCaptor =
-            ArgumentCaptor.forClass(RestaurantListItem::class.java)
+            ArgumentCaptor.forClass(List::class.java)
+                as ArgumentCaptor<List<RestaurantListItem>>
 
         val result = restaurantListService.copyList(
             userId,
@@ -418,7 +420,7 @@ class RestaurantListItemServiceTest {
             .isEqualTo(fetchedCopyList)
 
         verify(restaurantListItemRepository)
-            .save(itemCaptor.capture())
+            .saveAll(itemCaptor.capture())
 
         verify(restaurantListItemRepository)
             .flush()
@@ -429,7 +431,7 @@ class RestaurantListItemServiceTest {
         verify(restaurantListRepository)
             .findByIdWithItems(copyListId)
 
-        val copiedItem = itemCaptor.value
+        val copiedItem = itemCaptor.value.single()
 
         assertThat(copiedItem.restaurant)
             .isEqualTo(restaurant)

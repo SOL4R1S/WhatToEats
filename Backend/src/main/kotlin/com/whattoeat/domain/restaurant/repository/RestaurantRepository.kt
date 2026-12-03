@@ -24,4 +24,5 @@ interface RestaurantRepository : JpaRepository<Restaurant, Long> {
         nativeQuery = true
     )
     fun searchByNameFullText(@Param("keyword") keyword: String): List<Restaurant>
+
 }

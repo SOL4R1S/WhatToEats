@@ -4,6 +4,7 @@ import com.whattoeat.domain.restaurant.entity.Category
 import com.whattoeat.domain.restaurant.entity.MoodTag
 import com.whattoeat.domain.restaurantlist.entity.RestaurantList
 import com.whattoeat.domain.restaurantlist.entity.RestaurantListItem
+import com.whattoeat.domain.restaurantlist.repository.RestaurantListSummary
 
 import java.time.LocalDateTime
 
@@ -35,6 +36,18 @@ class RestaurantListResponse {
             restaurantList.moodTag,
             restaurantList.items.size,
             restaurantList.createdAt
+        )
+
+        // 목록 투영 쿼리 결과로 응답을 만든다. items 컬렉션을 초기화하지 않는다.
+        constructor(summary: RestaurantListSummary) : this(
+            summary.id,
+            summary.userId,
+            summary.nickname,
+            summary.title,
+            summary.description,
+            summary.moodTag,
+            summary.itemCount.toInt(),
+            summary.createdAt
         )
     }
 

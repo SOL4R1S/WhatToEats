@@ -6,6 +6,7 @@ import com.whattoeat.domain.restaurantlist.entity.RestaurantList
 import com.whattoeat.domain.restaurantlist.entity.RestaurantListItem
 import com.whattoeat.domain.restaurantlist.repository.RestaurantListItemRepository
 import com.whattoeat.domain.restaurantlist.repository.RestaurantListRepository
+import com.whattoeat.domain.restaurantlist.repository.RestaurantListSummary
 import com.whattoeat.domain.restaurantlist.repository.SavedRestaurantListRepository
 import com.whattoeat.domain.restaurantlist.dto.RestaurantListResponse
 import com.whattoeat.domain.user.repository.UserRepository
@@ -44,8 +45,8 @@ class RestaurantListService(
 
     // 맛집 리스트 다건 조회
     @Transactional(readOnly = true)
-    fun findAllByUserId(userId: Long, pageable: Pageable): Page<RestaurantList> {
-        return restaurantListRepository.findByUserIdOrderByIdDesc(userId, pageable)
+    fun findAllByUserId(userId: Long, pageable: Pageable): Page<RestaurantListSummary> {
+        return restaurantListRepository.findSummariesByUserId(userId, pageable)
     }
 
 
@@ -53,6 +54,13 @@ class RestaurantListService(
     @Transactional(readOnly = true)
     fun findByIdAndUserId(id: Long, userId: Long): RestaurantList {
         return restaurantListRepository.findByIdAndUserId(id, userId)
+            .orElseThrow { ListNotFoundException(id) }
+    }
+
+    // 상세 응답용: user/items/restaurant까지 한 번에 로딩한 엔티티를 반환한다.
+    @Transactional(readOnly = true)
+    fun findDetailByIdAndUserId(id: Long, userId: Long): RestaurantList {
+        return restaurantListRepository.findByIdAndUserIdWithItems(id, userId)
             .orElseThrow { ListNotFoundException(id) }
     }
 
@@ -130,23 +138,23 @@ class RestaurantListService(
     // ============================== 전체 조회 =================================
     // 전체 맛집 리스트 다건 조회
     @Transactional(readOnly = true)
-    fun findAll(moodTag: MoodTag?, pageable: Pageable): Page<RestaurantList> {
+    fun findAll(moodTag: MoodTag?, pageable: Pageable): Page<RestaurantListSummary> {
         return if (moodTag == null) {
-            restaurantListRepository.findAll(pageable)
+            restaurantListRepository.findSummaries(pageable)
         } else {
-            restaurantListRepository.findAllByMoodTag(moodTag, pageable)
+            restaurantListRepository.findSummariesByMoodTag(moodTag, pageable)
         }
     }
 
     @Transactional(readOnly = true)
-    fun findPublicByUserId(userId: Long, pageable: Pageable): Page<RestaurantList> {
-        return restaurantListRepository.findByUserId(userId, pageable)
+    fun findPublicByUserId(userId: Long, pageable: Pageable): Page<RestaurantListSummary> {
+        return restaurantListRepository.findSummariesByUserId(userId, pageable)
     }
 
     // 전체 식당 리스트 단건 조회
     @Transactional(readOnly = true)
     fun findById(id: Long): RestaurantList {
-        return restaurantListRepository.findById(id)
+        return restaurantListRepository.findByIdWithItems(id)
             .orElseThrow { ListNotFoundException(id) }
     }
 
@@ -175,17 +183,17 @@ class RestaurantListService(
         // 원본 리스트 아이템 조회
         val originalListItems = restaurantListItemRepository.findItemsByListId(id)
 
-        // 원본 아이템들을 새 리스트의 아이템으로 복사
-        for (originalListItem in originalListItems) {
-            val copyListItem = RestaurantListItem(
+        // 원본 아이템들을 새 리스트의 아이템으로 복사. 아이템마다 save를 호출하지 않고
+        // 한 번의 saveAll로 묶어 왕복 횟수를 줄인다.
+        val copiedItems = originalListItems.map { originalListItem ->
+            RestaurantListItem(
                 copyList,
                 originalListItem.restaurant,
                 originalListItem.memo,
                 originalListItem.orderIndex
             )
-
-            restaurantListItemRepository.save(copyListItem)
         }
+        restaurantListItemRepository.saveAll(copiedItems)
         restaurantListItemRepository.flush()
 
         val copyListId = copyList.id
@@ -217,7 +225,10 @@ class RestaurantListService(
             moodTag
         )
 
-        return restaurantList
+        // open-in-view=false에서 컨트롤러가 DTO를 만들 때 items 지연 로딩이 터지지 않도록
+        // 응답에 필요한 그래프를 트랜잭션 안에서 다시 읽어온다. (자동 flush 후 조회)
+        return restaurantListRepository.findByIdWithItems(listId)
+            .orElseThrow { ListNotFoundException(listId) }
     }
 
     fun delete(listId: Long, userId: Long) {
@@ -234,11 +245,11 @@ class RestaurantListService(
         userId: Long,
         moodTag: MoodTag?,
         pageable: Pageable
-    ): Page<RestaurantList> {
+    ): Page<RestaurantListSummary> {
         return if (moodTag == null) {
-            restaurantListRepository.findByUserIdNot(userId, pageable)
+            restaurantListRepository.findSummariesExcludingUser(userId, pageable)
         } else {
-            restaurantListRepository.findByUserIdNotAndMoodTag(userId, moodTag, pageable)
+            restaurantListRepository.findSummariesExcludingUserAndMoodTag(userId, moodTag, pageable)
         }
     }
 

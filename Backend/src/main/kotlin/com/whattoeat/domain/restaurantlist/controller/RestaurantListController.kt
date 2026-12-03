@@ -52,7 +52,8 @@ class RestaurantListController (
     ) : RsData<RestaurantListResponse.RestaurantListsResponse> {
         val userId = userDetails.userId;
 
-        val pageable = PageRequest.of(page, size)
+        // 기존 동작(최신 id 내림차순)을 그대로 유지한다.
+        val pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id"))
 
         val result = restaurantListService.findAllByUserId(userId, pageable)
 
@@ -96,7 +97,7 @@ class RestaurantListController (
     ) : RsData<RestaurantListResponse.RestaurantListDetail> {
         val userId = userDetails.userId;
 
-        val restaurantList = restaurantListService.findByIdAndUserId(id, userId)
+        val restaurantList = restaurantListService.findDetailByIdAndUserId(id, userId)
 
         return RsData.success(
             RestaurantListResponse.RestaurantListDetail(restaurantList),

@@ -88,13 +88,14 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- feed_comment(feed_id, deleted_at, created_at): visible comment list ordered by insertion.
+-- feed_comment(feed_id, deleted_at, id): visible comment list (deleted_at IS NULL) ordered by id.
+-- The trailing id lets the index satisfy ORDER BY id without a filesort.
 SET @sql = IF(
     (SELECT COUNT(*) FROM information_schema.statistics
       WHERE table_schema = DATABASE()
         AND table_name = 'feed_comment'
-        AND index_name = 'idx_feed_comment_feed_deleted_created') = 0,
-    'ALTER TABLE `feed_comment` ADD INDEX `idx_feed_comment_feed_deleted_created` (`feed_id`, `deleted_at`, `created_at`)',
+        AND index_name = 'idx_feed_comment_feed_deleted_id') = 0,
+    'ALTER TABLE `feed_comment` ADD INDEX `idx_feed_comment_feed_deleted_id` (`feed_id`, `deleted_at`, `id`)',
     'SELECT 1'
 );
 PREPARE stmt FROM @sql;

@@ -169,7 +169,7 @@ to the original LIKE path.
 | `feeds` | `idx_feeds_user_deleted_id` (`user_id`, `deleted_at`, `id`) |
 | `feeds` | `idx_feeds_restaurant_deleted_id` (`restaurant_id`, `deleted_at`, `id`) |
 | `feed_like` | `idx_feed_like_feed_created` (`feed_id`, `created_at`) |
-| `feed_comment` | `idx_feed_comment_feed_deleted_created` (`feed_id`, `deleted_at`, `created_at`) |
+| `feed_comment` | `idx_feed_comment_feed_deleted_id` (`feed_id`, `deleted_at`, `id`) |
 | `follow` | `idx_follow_following_created` (`following_id`, `created_at`) |
 | `notification` | `idx_notification_receiver_read` (`receiver_id`, `is_read`) |
 | `restaurant_list` | `idx_restaurant_list_deleted_created_id` (`deleted_at`, `created_at`, `id`) |

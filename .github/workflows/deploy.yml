@@ -5,11 +5,23 @@ on:
     branches:
       - main
 
+concurrency:
+  group: whattoeats-production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Check out deployment guard
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Configure SSH
         env:
           OCI_SSH_PRIVATE_KEY: ${{ secrets.OCI_SSH_PRIVATE_KEY }}
@@ -22,6 +34,20 @@ jobs:
           printf '%s\n' "$OCI_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/deploy_key"
           chmod 644 "$HOME/.ssh/known_hosts"
+
+      - name: Update deployment checkout
+        env:
+          OCI_HOST: ${{ secrets.OCI_HOST }}
+          OCI_PORT: ${{ secrets.OCI_PORT }}
+          OCI_USER: ${{ secrets.OCI_USER }}
+        run: |
+          set -euo pipefail
+          ssh -o IdentitiesOnly=yes \
+            -i "$HOME/.ssh/deploy_key" \
+            -p "$OCI_PORT" \
+            "$OCI_USER@$OCI_HOST" \
+            'bash -s -- /home/ubuntu/WhatToEat' \
+            < .github/scripts/oci-deploy-checkout-guard.sh
 
       - name: Create production environment file
         env:
@@ -75,9 +101,8 @@ jobs:
             -i "$HOME/.ssh/deploy_key" \
             -p "$OCI_PORT" \
             "$OCI_USER@$OCI_HOST" \
-            'set -e
+            'set -euo pipefail
              cd /home/ubuntu/WhatToEat
-             git pull --ff-only origin main
              docker compose --env-file .env.production up -d --build
              for i in $(seq 1 30); do
                if curl -fsS http://127.0.0.1:8081/api/v1/restaurants > /dev/null; then

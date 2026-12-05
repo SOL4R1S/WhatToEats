@@ -49,6 +49,11 @@ assert guard_index < upload_index, "the guard must run before the .env.productio
 assert upload_index < deploy_index, "the .env.production upload must run before compose"
 assert guard_index < names.index("Create production environment file"), \
     "the guard must run before the environment file is prepared"
+assert names[guard_index + 1:] == [
+    "Create production environment file",
+    "Upload production environment file",
+    "Deploy to OCI",
+], "only env creation, upload, and compose may follow the guard"
 
 for step in steps:
     assert step.get("continue-on-error") is not True, f"step must fail the job: {step.get('name')}"
@@ -59,6 +64,9 @@ guard_run = guard_step["run"]
 assert ".github/scripts/oci-deploy-checkout-guard.sh" in guard_run
 assert "/home/ubuntu/WhatToEat" in guard_run
 assert "bash -s --" in guard_run
+assert "set -euo pipefail" in guard_run, "guard step must fail the job on a non-zero SSH exit"
+assert "|| true" not in guard_run, "guard failures must not be masked"
+assert "if" not in job, "the deploy job must not be conditional"
 
 upload_step = next(step for step in steps if step.get("name") == "Upload production environment file")
 upload_run = upload_step["run"]

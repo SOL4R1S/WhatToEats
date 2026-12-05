@@ -123,6 +123,64 @@ run_guard() {
   fi
 }
 
+run_guard_at() {
+  local checkout=$1
+  if GUARD_OUTPUT=$("$GUARD" "$checkout" 2>&1); then
+    GUARD_STATUS=0
+  else
+    GUARD_STATUS=$?
+  fi
+}
+
+run_guard_with_path() {
+  local base=$1 path=$2
+  if GUARD_OUTPUT=$(PATH="$path" "$GUARD" "$base/deploy" 2>&1); then
+    GUARD_STATUS=0
+  else
+    GUARD_STATUS=$?
+  fi
+}
+
+local_only_commit() {
+  local base=$1 tree
+  tree=$(git -C "$base/deploy" rev-parse 'HEAD^{tree}')
+  git -C "$base/deploy" commit-tree "$tree" -m "concurrent local-only main"
+}
+
+make_fetch_hook_wrapper() {
+  local base=$1 hook=$2 real_git
+  real_git=$(command -v git)
+  mkdir -p "$base/bin"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -u\n'
+    printf 'is_fetch=0\n'
+    printf 'for arg in "$@"; do\n'
+    # shellcheck disable=SC2016 # $arg is expanded by the generated wrapper.
+    printf '  if [[ "$arg" == "fetch" ]]; then is_fetch=1; break; fi\n'
+    printf 'done\n'
+    printf 'if (( is_fetch )); then\n'
+    printf '  %q "$@" || exit $?\n' "$real_git"
+    printf '  %q\n' "$hook"
+    printf '  exit 0\n'
+    printf 'fi\n'
+    printf 'exec %q "$@"\n' "$real_git"
+  } > "$base/bin/git"
+  chmod +x "$base/bin/git"
+}
+
+install_ref_change_hook() {
+  local base=$1 ref=$2 value=$3 real_git
+  real_git=$(command -v git)
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'set -eu\n'
+    printf '%q -C %q update-ref %q %q\n' "$real_git" "$base/deploy" "$ref" "$value"
+  } > "$base/race-hook.sh"
+  chmod +x "$base/race-hook.sh"
+  make_fetch_hook_wrapper "$base" "$base/race-hook.sh"
+}
+
 test_up_to_date() {
   local base before
   base=$(new_repo up_to_date)
@@ -201,6 +259,175 @@ test_missing_local_main_is_created() {
     fail_assert "local main branch was not created"
   fi
   assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/old-main)" "$old"
+}
+
+test_linked_worktree_main_is_protected() {
+  local base target old_main deploy_head deploy_tree other_head other_tree
+  base=$(new_repo linked_worktree)
+  git -C "$base/deploy" switch -q -c feature/guard
+  git -C "$base/deploy" worktree add -q "$base/other" main
+  advance_remote "$base" "version 2"
+  target=$(remote_head "$base")
+  old_main=$(git -C "$base/deploy" rev-parse refs/heads/main)
+  deploy_head=$(local_head "$base")
+  deploy_tree=$(git -C "$base/deploy" write-tree)
+  other_head=$(git -C "$base/other" rev-parse HEAD)
+  other_tree=$(git -C "$base/other" write-tree)
+
+  run_guard "$base"
+
+  assert_status 20
+  assert_eq "$(git -C "$base/deploy" symbolic-ref --short HEAD)" "feature/guard"
+  assert_eq "$(local_head "$base")" "$deploy_head"
+  assert_eq "$(git -C "$base/deploy" write-tree)" "$deploy_tree"
+  assert_eq "$(cat "$base/deploy/app.txt")" "version 1"
+  assert_clean "$base"
+
+  assert_eq "$(git -C "$base/other" symbolic-ref --short HEAD)" "main"
+  assert_eq "$(git -C "$base/other" rev-parse HEAD)" "$other_head"
+  assert_eq "$(git -C "$base/other" write-tree)" "$other_tree"
+  assert_eq "$(cat "$base/other/app.txt")" "version 1"
+  if [[ -n "$(git -C "$base/other" status --porcelain=v1 --untracked-files=normal)" ]]; then
+    fail_assert "linked main worktree is not clean"
+  fi
+
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/main)" "$old_main"
+  assert_eq "$(local_head "$base")" "$old_main"
+  if ! git -C "$base/deploy" merge-base --is-ancestor "$old_main" "$target"; then
+    fail_assert "local main is not an ancestor of the fetched target"
+  fi
+  assert_eq "$(git -C "$base/deploy" rev-list --count "$old_main..$target")" "1"
+  assert_output_contains "checked out in another worktree"
+  assert_output_contains "$base/other"
+}
+
+test_linked_deploy_worktree_main_owner_is_protected() {
+  local base target old deploy_head deploy_tree linked_head linked_tree
+  base=$(new_repo linked_deploy)
+  git -C "$base/deploy" worktree add -q -b feature/linked "$base/linked" main
+  advance_remote "$base" "version 2"
+  target=$(remote_head "$base")
+  old=$(git -C "$base/deploy" rev-parse refs/heads/main)
+  deploy_head=$(git -C "$base/deploy" rev-parse HEAD)
+  deploy_tree=$(git -C "$base/deploy" write-tree)
+  linked_head=$(git -C "$base/linked" rev-parse HEAD)
+  linked_tree=$(git -C "$base/linked" write-tree)
+
+  run_guard_at "$base/linked"
+
+  assert_status 20
+  assert_eq "$(git -C "$base/deploy" symbolic-ref --short HEAD)" "main"
+  assert_eq "$(git -C "$base/deploy" rev-parse HEAD)" "$deploy_head"
+  assert_eq "$(git -C "$base/deploy" write-tree)" "$deploy_tree"
+  assert_eq "$(cat "$base/deploy/app.txt")" "version 1"
+  if [[ -n "$(git -C "$base/deploy" status --porcelain=v1 --untracked-files=normal)" ]]; then
+    fail_assert "main worktree is not clean"
+  fi
+
+  assert_eq "$(git -C "$base/linked" symbolic-ref --short HEAD)" "feature/linked"
+  assert_eq "$(git -C "$base/linked" rev-parse HEAD)" "$linked_head"
+  assert_eq "$(git -C "$base/linked" write-tree)" "$linked_tree"
+  assert_eq "$(cat "$base/linked/app.txt")" "version 1"
+  if [[ -n "$(git -C "$base/linked" status --porcelain=v1 --untracked-files=normal)" ]]; then
+    fail_assert "linked deploy worktree is not clean"
+  fi
+
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/main)" "$old"
+  if ! git -C "$base/deploy" merge-base --is-ancestor "$old" "$target"; then
+    fail_assert "local main is not an ancestor of the fetched target"
+  fi
+  assert_eq "$(git -C "$base/deploy" rev-list --count "$old..$target")" "1"
+  assert_output_contains "checked out in another worktree"
+  assert_output_contains "$base/deploy"
+}
+
+test_missing_main_concurrent_creation_during_fetch() {
+  local base target old local_only old_tree config_hash
+  base=$(new_repo concurrent_create)
+  advance_remote "$base" "version 2"
+  target=$(remote_head "$base")
+  old=$(local_head "$base")
+  git -C "$base/deploy" branch -m main old-main
+  old_tree=$(git -C "$base/deploy" write-tree)
+  printf 'SECRET=production\n' > "$base/deploy/.env.production"
+  config_hash=$(git -C "$base/deploy" hash-object -- .env.production)
+  local_only=$(local_only_commit "$base")
+  install_ref_change_hook "$base" refs/heads/main "$local_only"
+
+  run_guard_with_path "$base" "$base/bin:$PATH"
+
+  assert_status 21
+  assert_eq "$(git -C "$base/deploy" symbolic-ref --short HEAD)" "old-main"
+  assert_eq "$(local_head "$base")" "$old"
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/main)" "$local_only"
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/old-main)" "$old"
+  assert_eq "$(cat "$base/deploy/app.txt")" "version 1"
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/remotes/origin/main)" "$target"
+  assert_eq "$(git -C "$base/deploy" write-tree)" "$old_tree"
+  assert_eq "$(git -C "$base/deploy" hash-object -- .env.production)" "$config_hash"
+  assert_clean "$base"
+  assert_output_contains "changed while fetching"
+  assert_output_contains "refusing to overwrite"
+}
+
+test_existing_main_concurrent_change_during_fetch() {
+  local base target old_main local_only deploy_head deploy_tree
+  base=$(new_repo concurrent_change)
+  advance_remote "$base" "version 2"
+  target=$(remote_head "$base")
+  old_main=$(git -C "$base/deploy" rev-parse refs/heads/main)
+  git -C "$base/deploy" switch -q -c feature/guard
+  deploy_head=$(local_head "$base")
+  deploy_tree=$(git -C "$base/deploy" write-tree)
+  local_only=$(local_only_commit "$base")
+  install_ref_change_hook "$base" refs/heads/main "$local_only"
+
+  run_guard_with_path "$base" "$base/bin:$PATH"
+
+  assert_status 21
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/main)" "$local_only"
+  assert_eq "$(git -C "$base/deploy" symbolic-ref --short HEAD)" "feature/guard"
+  assert_eq "$(local_head "$base")" "$deploy_head"
+  assert_eq "$(git -C "$base/deploy" write-tree)" "$deploy_tree"
+  assert_eq "$(cat "$base/deploy/app.txt")" "version 1"
+  assert_clean "$base"
+  assert_output_contains "changed while fetching"
+  assert_output_not_contains "current branch: (detached)"
+  if [[ "$old_main" == "$local_only" ]]; then
+    fail_assert "concurrent ref did not change the local main value"
+  fi
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/remotes/origin/main)" "$target"
+}
+
+test_ref_update_failure_restores_checkout() {
+  local base target old_main old_tree lock config_hash
+  base=$(new_repo ref_update_failure)
+  advance_remote "$base" "version 2"
+  target=$(remote_head "$base")
+  old_main=$(local_head "$base")
+  old_tree=$(git -C "$base/deploy" write-tree)
+  printf 'SECRET=production\n' > "$base/deploy/.env.production"
+  config_hash=$(git -C "$base/deploy" hash-object -- .env.production)
+  lock="$(git -C "$base/deploy" rev-parse --absolute-git-dir)/refs/heads/main.lock"
+  : > "$lock"
+
+  run_guard "$base"
+
+  rm -f "$lock"
+
+  assert_status 18
+  assert_eq "$(git -C "$base/deploy" symbolic-ref --short HEAD)" "main"
+  assert_eq "$(local_head "$base")" "$old_main"
+  assert_eq "$(git -C "$base/deploy" write-tree)" "$old_tree"
+  assert_eq "$(cat "$base/deploy/app.txt")" "version 1"
+  assert_eq "$(git -C "$base/deploy" rev-parse refs/heads/main)" "$old_main"
+  assert_eq "$(git -C "$base/deploy" hash-object -- .env.production)" "$config_hash"
+  assert_clean "$base"
+  assert_output_contains "could not update local main"
+  assert_output_not_contains "current branch: (detached)"
+  if [[ "$target" == "$old_main" ]]; then
+    fail_assert "ref update failure test did not have a fast-forward target"
+  fi
 }
 
 test_missing_remote_main_fails() {
@@ -600,6 +827,11 @@ run_test test_stdin_invocation_used_by_workflow
 run_test test_fast_forward_to_exact_fetched_commit
 run_test test_feature_branch_switches_safely
 run_test test_missing_local_main_is_created
+run_test test_linked_worktree_main_is_protected
+run_test test_linked_deploy_worktree_main_owner_is_protected
+run_test test_missing_main_concurrent_creation_during_fetch
+run_test test_existing_main_concurrent_change_during_fetch
+run_test test_ref_update_failure_restores_checkout
 run_test test_missing_remote_main_fails
 run_test test_staged_changes_are_rejected
 run_test test_unstaged_changes_are_rejected

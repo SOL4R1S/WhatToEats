@@ -30,6 +30,8 @@ EXIT_DIVERGED=16
 EXIT_CONFIG_COLLISION=17
 EXIT_UPDATE=18
 EXIT_CONFIG_CHANGED=19
+EXIT_BRANCH_CHECKED_OUT=20
+EXIT_REF_RACE=21
 
 CHECKOUT_DIR=${1:-}
 REMOTE=${DEPLOY_REMOTE:-origin}
@@ -40,6 +42,9 @@ TARGET_SHA=""
 CURRENT_HEAD=""
 CURRENT_BRANCH=""
 LOCAL_BRANCH_SHA=""
+REF_UPDATED=0
+REF_CREATED=0
+WORKTREE_MOVED=0
 
 usage() {
   cat <<'EOF'
@@ -56,7 +61,7 @@ log() {
 }
 
 print_diagnostics() {
-  local head branch main_sha counts ahead behind
+  local head branch main_sha counts ahead behind other_worktree other_head
   printf '\n[deploy-guard] diagnostics\n' >&2
   printf '  time: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >&2
   printf '  checkout: %s\n' "${CHECKOUT_DIR:-<unset>}" >&2
@@ -76,6 +81,12 @@ print_diagnostics() {
 
     main_sha=$(git -C "$CHECKOUT_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" 2>/dev/null || true)
     printf '  local %s: %s\n' "$BRANCH" "${main_sha:-<missing>}" >&2
+    other_worktree=$(find_other_worktree_for_branch 2>/dev/null || true)
+    if [[ -n "$other_worktree" ]]; then
+      other_head=$(git -C "$other_worktree" rev-parse --verify --quiet HEAD 2>/dev/null || true)
+      printf '  local %s checked out at: %s (HEAD %s)\n' \
+        "$BRANCH" "$other_worktree" "${other_head:-<unknown>}" >&2
+    fi
     if [[ -z "$main_sha" ]]; then
       printf '  local %s vs target (ahead/behind): unavailable (local %s is missing)\n' \
         "$BRANCH" "$BRANCH" >&2
@@ -302,7 +313,49 @@ validate_current_position() {
   fail "$EXIT_DETACHED" "HEAD is detached at $CURRENT_HEAD, which is not reachable from any local branch or $REMOTE/$BRANCH; refusing to discard a local-only commit"
 }
 
-move_to_target() {
+find_other_worktree_for_branch() {
+  local line worktree="" branch="" resolved
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -z "$line" ]]; then
+      if [[ "$branch" == "refs/heads/$BRANCH" && -n "$worktree" ]]; then
+        resolved=$(cd -- "$worktree" 2>/dev/null && pwd -P) || resolved=$worktree
+        if [[ "$resolved" != "$CHECKOUT_DIR" ]]; then
+          printf '%s\n' "$resolved"
+          return 0
+        fi
+      fi
+      worktree=""
+      branch=""
+      continue
+    fi
+    case "$line" in
+      worktree\ *) worktree=${line#worktree } ;;
+      branch\ *) branch=${line#branch } ;;
+    esac
+  done < <(git -C "$CHECKOUT_DIR" worktree list --porcelain 2>/dev/null)
+
+  if [[ "$branch" == "refs/heads/$BRANCH" && -n "$worktree" ]]; then
+    resolved=$(cd -- "$worktree" 2>/dev/null && pwd -P) || resolved=$worktree
+    if [[ "$resolved" != "$CHECKOUT_DIR" ]]; then
+      printf '%s\n' "$resolved"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+ensure_branch_not_owned_elsewhere() {
+  local other other_head
+  if other=$(find_other_worktree_for_branch); then
+    other_head=$(git -C "$other" rev-parse --verify --quiet HEAD 2>/dev/null || true)
+    rollback_local_branch || true
+    restore_original_checkout || true
+    fail "$EXIT_BRANCH_CHECKED_OUT" \
+      "local $BRANCH is checked out in another worktree: $other (HEAD ${other_head:-unknown}); refusing to move a branch owned by another worktree"
+  fi
+}
+
+move_worktree_to_target() {
   local checkout_output
   if [[ "$CURRENT_BRANCH" == "$BRANCH" && "$CURRENT_HEAD" == "$TARGET_SHA" ]]; then
     log "checkout is up-to-date at $TARGET_SHA"
@@ -325,17 +378,83 @@ move_to_target() {
     fi
     fail "$EXIT_UPDATE" "could not move the working tree to $TARGET_SHA"
   fi
+  WORKTREE_MOVED=1
+}
 
-  if [[ -n "$LOCAL_BRANCH_SHA" ]]; then
-    git -C "$CHECKOUT_DIR" update-ref "refs/heads/$BRANCH" "$TARGET_SHA" "$LOCAL_BRANCH_SHA" ||
-      fail "$EXIT_UPDATE" "could not fast-forward local $BRANCH to $TARGET_SHA"
-  else
-    git -C "$CHECKOUT_DIR" update-ref "refs/heads/$BRANCH" "$TARGET_SHA" ||
-      fail "$EXIT_UPDATE" "could not create local $BRANCH at $TARGET_SHA"
+rollback_local_branch() {
+  if (( REF_CREATED )); then
+    printf 'delete refs/heads/%s %s\n' "$BRANCH" "$TARGET_SHA" |
+      git -C "$CHECKOUT_DIR" update-ref --stdin >/dev/null 2>&1 || return 1
+    REF_CREATED=0
+  elif (( REF_UPDATED )); then
+    printf 'update refs/heads/%s %s %s\n' "$BRANCH" "$LOCAL_BRANCH_SHA" "$TARGET_SHA" |
+      git -C "$CHECKOUT_DIR" update-ref --stdin >/dev/null 2>&1 || return 1
+    REF_UPDATED=0
   fi
-  git -C "$CHECKOUT_DIR" symbolic-ref HEAD "refs/heads/$BRANCH" ||
-    fail "$EXIT_UPDATE" "could not attach HEAD to $BRANCH"
+  return 0
+}
 
+restore_original_checkout() {
+  if (( WORKTREE_MOVED == 0 )); then
+    return 0
+  fi
+  git -C "$CHECKOUT_DIR" checkout --quiet --no-overwrite-ignore --detach "$CURRENT_HEAD" >/dev/null 2>&1 ||
+    return 1
+  if [[ -n "$CURRENT_BRANCH" ]]; then
+    git -C "$CHECKOUT_DIR" symbolic-ref HEAD "refs/heads/$CURRENT_BRANCH" >/dev/null 2>&1 ||
+      return 1
+  fi
+  WORKTREE_MOVED=0
+  return 0
+}
+
+handle_ref_update_failure() {
+  local current
+  current=$(git -C "$CHECKOUT_DIR" rev-parse --verify --quiet "refs/heads/$BRANCH" 2>/dev/null || true)
+  if ! restore_original_checkout; then
+    fail "$EXIT_UPDATE" "could not update local $BRANCH to $TARGET_SHA and could not restore the original checkout"
+  fi
+  if [[ -z "$LOCAL_BRANCH_SHA" && -n "$current" ]] ||
+    [[ -n "$LOCAL_BRANCH_SHA" && "$current" != "$LOCAL_BRANCH_SHA" ]]; then
+    fail "$EXIT_REF_RACE" \
+      "local $BRANCH changed while fetching (expected ${LOCAL_BRANCH_SHA:-missing}, found ${current:-missing}); refusing to overwrite it"
+  fi
+  fail "$EXIT_UPDATE" "could not update local $BRANCH to $TARGET_SHA"
+}
+
+sync_local_branch() {
+  if [[ -z "$LOCAL_BRANCH_SHA" ]]; then
+    # "create" is conditional: if another process created main while the fetch
+    # ran, the transaction fails instead of overwriting that local-only ref.
+    if ! printf 'create refs/heads/%s %s\n' "$BRANCH" "$TARGET_SHA" |
+      git -C "$CHECKOUT_DIR" update-ref --stdin >/dev/null 2>&1; then
+      handle_ref_update_failure
+    fi
+    REF_CREATED=1
+    log "created local $BRANCH at $TARGET_SHA"
+    return 0
+  fi
+
+  # The expected old value makes this fast-forward conditional: a concurrent
+  # change to main fails the transaction instead of being overwritten.
+  if ! printf 'update refs/heads/%s %s %s\n' "$BRANCH" "$TARGET_SHA" "$LOCAL_BRANCH_SHA" |
+    git -C "$CHECKOUT_DIR" update-ref --stdin >/dev/null 2>&1; then
+    handle_ref_update_failure
+  fi
+  REF_UPDATED=1
+  if [[ "$LOCAL_BRANCH_SHA" != "$TARGET_SHA" ]]; then
+    log "fast-forwarded local $BRANCH to $TARGET_SHA"
+  else
+    log "local $BRANCH is already at $TARGET_SHA"
+  fi
+}
+
+attach_branch() {
+  if ! git -C "$CHECKOUT_DIR" symbolic-ref HEAD "refs/heads/$BRANCH" >/dev/null 2>&1; then
+    rollback_local_branch || true
+    restore_original_checkout || true
+    fail "$EXIT_UPDATE" "could not attach HEAD to $BRANCH at $TARGET_SHA"
+  fi
   log "moved to $BRANCH at fetched $TARGET_SHA"
 }
 
@@ -372,7 +491,12 @@ fetch_target
 check_ignored_collisions
 validate_main_update
 validate_current_position
-move_to_target
+ensure_branch_not_owned_elsewhere
+move_worktree_to_target
+ensure_branch_not_owned_elsewhere
+sync_local_branch
+ensure_branch_not_owned_elsewhere
+attach_branch
 verify_result
 
 config_after=$(config_fingerprint)

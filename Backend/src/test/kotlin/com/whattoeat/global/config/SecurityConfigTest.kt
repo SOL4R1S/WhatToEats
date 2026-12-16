@@ -53,4 +53,16 @@ class SecurityConfigTest {
             .assertThat()
             .hasStatus(HttpStatus.UNAUTHORIZED)
     }
+
+    @Test
+    @DisplayName("API 문서 경로는 인증 없이 접근할 수 없다")
+    fun apiDocsRequireAuthentication() {
+        mockMvc.get().uri("/v3/api-docs")
+            .assertThat()
+            .hasStatus(HttpStatus.UNAUTHORIZED)
+
+        mockMvc.get().uri("/swagger-ui/index.html")
+            .assertThat()
+            .hasStatus(HttpStatus.UNAUTHORIZED)
+    }
 }

@@ -79,8 +79,6 @@ class SecurityConfig(
                         "/api/v1/restaurants/**",
                         "/uploads/**",
                         "/oauth2/**",
-                        "/swagger-ui/**",
-                        "/v3/api-docs/**",
                     )
                     .permitAll()
                     .anyRequest().authenticated()

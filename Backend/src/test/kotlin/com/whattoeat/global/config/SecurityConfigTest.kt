@@ -53,4 +53,24 @@ class SecurityConfigTest {
             .assertThat()
             .hasStatus(HttpStatus.UNAUTHORIZED)
     }
+
+    @Test
+    @DisplayName("401 응답에 WWW-Authenticate 헤더가 포함된다")
+    fun unauthorizedResponseIncludesWwwAuthenticate() {
+        mockMvc.get().uri("/api/v1/feeds")
+            .assertThat()
+            .hasStatus(HttpStatus.UNAUTHORIZED)
+            .hasHeader("WWW-Authenticate", "Bearer")
+    }
+
+    @Test
+    @DisplayName("HTTPS 요청 응답에 보안 헤더가 포함된다")
+    fun secureResponseIncludesSecurityHeaders() {
+        mockMvc.get().uri("/api/v1/feeds").secure(true)
+            .assertThat()
+            .hasHeader("Strict-Transport-Security", "max-age=63072000 ; includeSubDomains")
+            .hasHeader("X-Content-Type-Options", "nosniff")
+            .hasHeader("X-Frame-Options", "DENY")
+            .hasHeader("Referrer-Policy", "strict-origin-when-cross-origin")
+    }
 }

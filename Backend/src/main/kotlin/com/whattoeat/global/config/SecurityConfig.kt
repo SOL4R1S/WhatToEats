@@ -17,6 +17,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.http.SessionCreationPolicy
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter
 import org.springframework.web.cors.CorsConfiguration
 import org.springframework.web.cors.CorsConfigurationSource
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource
@@ -99,8 +100,18 @@ class SecurityConfig(
             }
             .exceptionHandling { ex ->
                 ex.authenticationEntryPoint { _, response, _ ->
+                    response.setHeader("WWW-Authenticate", "Bearer")
                     response.sendError(HttpServletResponse.SC_UNAUTHORIZED)
                 }
+            }
+            .headers { headers ->
+                headers
+                    .httpStrictTransportSecurity { hsts ->
+                        hsts.maxAgeInSeconds(63072000).includeSubDomains(true)
+                    }
+                    .contentTypeOptions { }
+                    .frameOptions { it.deny() }
+                    .referrerPolicy { it.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN) }
             }
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter::class.java)
         return http.build()
